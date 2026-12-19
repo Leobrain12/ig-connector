@@ -1,0 +1,42 @@
+filters:
+  and:
+    - 'file.ext == "md"'
+properties:
+  file.name:
+    displayName: Заметка
+  note.type:
+    displayName: Раздел
+  note.verified:
+    displayName: Как проверено
+  note.updated:
+    displayName: Обновлено
+views:
+  - type: table
+    name: Все заметки
+    groupBy:
+      property: note.type
+      direction: ASC
+    order:
+      - file.name
+      - note.verified
+      - note.updated
+  - type: table
+    name: Потоки
+    filters:
+      and:
+        - 'note.type == "поток"'
+    order:
+      - file.name
+      - note.verified
+      - note.updated
+  - type: table
+    name: Не проверено вживую
+    filters:
+      and:
+        - file.hasProperty("verified")
+        - 'note.verified != "вживую"'
+    order:
+      - file.name
+      - note.type
+      - note.verified
+      - note.updated

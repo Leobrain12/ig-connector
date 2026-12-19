@@ -26,3 +26,7 @@ _ide_helper.php
 Homestead.json
 Homestead.yaml
 Thumbs.db
+
+# Notes base (Obsidian): per-machine data of the stand and the settings Obsidian writes on its own
+/docs/_local/
+/docs/.obsidian/

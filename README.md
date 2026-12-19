@@ -1,58 +1,271 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# Коннектор Instagram Direct для открытых линий Битрикс24
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+Отдельное приложение на Laravel, которое заменяет штатный коннектор Битрикс24 «Instagram Direct».
+Сообщения из Instagram Direct приходят в открытую линию портала, операторы отвечают из чата Битрикс24,
+а ответы, написанные прямо в приложении Instagram, тоже видны в чате.
 
-## About Laravel
+## Зачем он нужен
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
+Штатный коннектор заменён из-за двух проблем:
 
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
+- **Не видно ответов из приложения Instagram.** Если сотрудник ответил клиенту с телефона, в чате
+  Битрикс24 этого ответа нет, и переписка в CRM неполная.
+- **«Сообщение не доставлено» без объяснений.** Instagram принимает ответ только 24 часа после
+  последнего сообщения клиента (до 7 дней — с функцией Human Agent, которую Meta одобряет отдельно).
+  Штатный коннектор причину отказа не показывает.
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
+Этот коннектор показывает всю переписку и объясняет оператору прямо в чате, почему сообщение не ушло.
 
-## Learning Laravel
+## Что умеет
 
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework.
+| Возможность | Как работает |
+| --- | --- |
+| Сообщения клиентов | Текст, фото, видео, аудио и файлы попадают в чат открытой линии. Имя, логин и аватар клиента берутся из Instagram |
+| Ответы операторов | Текст из чата Битрикс24 уходит в Instagram, в чате ставится отметка о доставке |
+| Ответы из приложения Instagram | Показываются в чате от имени сотрудника, выбранного в настройках коннектора |
+| Окно переписки | Когда Instagram уже не принимает ответ, запрос не отправляется, а оператор получает пояснение в чат |
+| Вложения | Битрикс24 скачивает файлы по подписанным ссылкам на коннектор. Сами файлы коннектор не хранит |
+| Несколько порталов | Каждый портал ставит приложение сам и подключает свои аккаунты: один аккаунт Instagram на одну открытую линию |
+| Контроль доступа | Раз в сутки коннектор проверяет, что Meta по-прежнему даёт доступ к аккаунту и его сообщениям, и предупреждает на странице настроек |
 
-In addition, [Laracasts](https://laracasts.com) contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
+Чего в первой версии нет:
 
-You can also watch bite-sized lessons with real-world projects on [Laravel Learn](https://laravel.com/learn), where you will be guided through building a Laravel application from scratch while learning PHP fundamentals.
+- файлы от оператора в Instagram не передаются, уходит только текст;
+- переписка, которая была до подключения, не переносится;
+- комментарии, реакции и отметки о прочтении не обрабатываются.
 
-## Agentic Development
+## Как это устроено
 
-Laravel's predictable structure and conventions make it ideal for AI coding agents like Claude Code, Cursor, and GitHub Copilot. Install [Laravel Boost](https://laravel.com/docs/ai) to supercharge your AI workflow:
+```mermaid
+flowchart LR
+    IG["Instagram<br>(Meta Graph API)"]
+    B24["Битрикс24<br>(открытая линия)"]
 
-```bash
-composer require laravel/boost --dev
+    subgraph C["Коннектор"]
+        direction TB
+        W["Приём вебхуков и событий"]
+        Q[("Очередь Redis")]
+        H["Обработчики"]
+        DB[("PostgreSQL")]
+        W --> Q --> H
+        H <--> DB
+    end
 
-php artisan boost:install
+    IG -- "вебхук messages" --> W
+    B24 -- "событие ONIMCONNECTORMESSAGEADD" --> W
+    H -- "imconnector.send.messages" --> B24
+    H -- "Send API" --> IG
+    B24 -. "скачивает файл по ссылке коннектора" .-> C
+    C -. "читает файл у Meta" .-> IG
 ```
 
-Boost provides your agent 15+ tools and skills that help agents build Laravel applications while following best practices.
+- **Приём.** Вебхук Meta проверяется по подписи `X-Hub-Signature-256`, событие Битрикс24 — по токену
+  приложения портала. Запрос записывается в журнал `webhook_events`, на него сразу уходит ответ,
+  а обработка идёт в очереди с повторами (до 5 попыток).
+- **Сообщение клиента** сохраняется, и коннектор передаёт его в чат методом `imconnector.send.messages`.
+- **Ответ оператора** приходит событием `ONIMCONNECTORMESSAGEADD`. Коннектор проверяет окно переписки,
+  отправляет текст в Instagram и подтверждает доставку. При отказе пишет в чат системное сообщение
+  с причиной.
+- **Эхо.** Meta сообщает коннектору и о сообщениях самого аккаунта. Эхо собственного ответа коннектор
+  узнаёт и пропускает, а ответ из приложения Instagram показывает в чате.
+- **Один диалог — одна блокировка.** Всё, что относится к одному диалогу, обрабатывается по очереди,
+  чтобы эхо не обогнало сохранение ответа.
 
-## Contributing
+Подробные схемы потоков — в [базе заметок](docs/Главная.md).
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
+## Быстрый старт
 
-## Code of Conduct
+Нужен только Docker. PHP и Composer на компьютере не нужны: зависимости ставит временный контейнер.
+Команды одинаковы для PowerShell и bash.
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+```sh
+git clone <адрес репозитория> ig-connector
+cd ig-connector
+cp .env.example .env
+docker run --rm -v "${PWD}:/app" -w /app composer:2 composer install --ignore-platform-reqs --no-scripts
+docker compose up -d --build
+docker compose exec laravel.test php artisan key:generate
+docker compose exec laravel.test php artisan migrate
+docker compose restart queue scheduler
+```
 
-## Security Vulnerabilities
+Проверка, что приложение отвечает:
 
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+```sh
+docker compose exec laravel.test curl -s http://localhost/
+```
 
-## License
+Ответ: `{"name":"Instagram Direct Connector","status":"ok"}`.
 
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+Замечания:
+
+- **Windows.** Перед `docker compose up` поставьте в `.env` `SUPERVISOR_PHP_USER=root`. Файлы
+  папки Windows внутри контейнера принадлежат `root`, и без этого PHP не может писать в `storage`.
+- **Первая сборка образа долгая** — десять минут и больше: PHP и системные пакеты ставятся
+  с нуля. Следующие запуски занимают секунды.
+- `composer install` идёт до `docker compose up`: образ приложения собирается из папки
+  `vendor/laravel/sail`, которой до установки зависимостей нет.
+- `queue` и `scheduler` перезапускаются последней командой, чтобы подхватить созданный `APP_KEY`.
+- Сервис `zrok` при пустом `ZROK_UNIQUE_NAME` сообщает, что туннель выключен, и завершается — это
+  нормально.
+- Порты по умолчанию — 80 (приложение), 5432 (PostgreSQL), 6379 (Redis). Если они заняты, задайте
+  в `.env` `APP_PORT`, `FORWARD_DB_PORT`, `FORWARD_REDIS_PORT`.
+- На этом шаге приложение запущено и проходят тесты. Для обмена с Meta и Битрикс24 нужны публичный
+  HTTPS-адрес и ключи двух приложений — см. разделы ниже.
+
+## Настройка
+
+Все настройки — в `.env`, образец с комментариями — [.env.example](.env.example).
+
+| Переменная | Назначение |
+| --- | --- |
+| `APP_URL` | Публичный HTTPS-адрес коннектора. По нему обращаются Meta и Битрикс24, из него строятся все адреса обработчиков и ссылки на вложения |
+| `ZROK_ENVIRONMENT_TOKEN`, `ZROK_UNIQUE_NAME` | Туннель для разработки (сервис `zrok`). Адрес будет `https://<имя>.shares.zrok.io`. Пустые значения выключают туннель |
+| `WWWUSER`, `WWWGROUP` | Пользователь и группа, под которых собирается образ Sail |
+| `SUPERVISOR_PHP_USER` | `root`, если проект лежит в папке Windows: иначе PHP не сможет писать в `storage` |
+| `BITRIX_CLIENT_ID`, `BITRIX_CLIENT_SECRET` | Ключи приложения Битрикс24 |
+| `BITRIX_APPLICATION_TOKEN` | Необязателен. Если пуст, токен приложения каждого портала коннектор узнаёт из первого проверенного события |
+| `BITRIX_CONNECTOR_ID`, `BITRIX_CONNECTOR_NAME` | Код и название коннектора в «Контакт-центре» портала |
+| `META_APP_ID`, `META_APP_SECRET` | Ключи самого приложения Meta (не «приложения Instagram», которое тоже показывает кабинет) |
+| `META_LOGIN_CONFIG_ID` | ID конфигурации входа со вкладки «API setup with Unified login» |
+| `META_WEBHOOK_VERIFY_TOKEN` | Любая случайная строка. Та же строка вводится в настройках вебхука в кабинете Meta |
+| `META_GRAPH_VERSION` | Версия Graph API, по умолчанию `v27.0` |
+| `INSTAGRAM_WEBHOOK_FIELDS` | Поля вебхука, по умолчанию `messages` |
+| `INSTAGRAM_HUMAN_AGENT_ENABLED` | Включать только после одобрения функции Human Agent в Meta: окно ответа станет 7 дней вместо 24 часов |
+| `INSTAGRAM_ATTACHMENT_LINK_DAYS` | Сколько дней действует ссылка на вложение, по умолчанию 7 |
+| `INSTAGRAM_ATTACHMENT_MAX_MEGABYTES` | Наибольший размер файла, который коннектор передаёт, по умолчанию 100 |
+| `WEBHOOK_LOG_RETENTION_DAYS` | Сколько дней хранится журнал вебхуков, по умолчанию 30 |
+
+После изменения `.env` перезапустите сервисы, которые работают постоянно:
+
+```sh
+docker compose restart queue scheduler
+```
+
+## Подключение к Битрикс24
+
+1. В портале создайте локальное серверное приложение с правами «Открытые линии» (`imopenlines`) и
+   «Чат и уведомления» (`im`). Отметьте «Приложение само завершает установку».
+2. Укажите адреса:
+   - путь обработчика — `<APP_URL>/bitrix/app`;
+   - путь первоначальной установки — `<APP_URL>/bitrix/install`.
+3. Впишите выданные ключи в `BITRIX_CLIENT_ID` и `BITRIX_CLIENT_SECRET` и перезапустите `queue`
+   и `scheduler`.
+4. Откройте приложение в портале. Страница установки сохранит портал, а фоновая задача
+   зарегистрирует коннектор и подпишется на события.
+5. В «Контакт-центре» появится плитка коннектора. Выберите в ней открытую линию и нажмите
+   «Подключить» — откроется страница настроек коннектора.
+
+## Подключение к Meta
+
+1. Создайте приложение Meta со сценарием «Управление сообщениями и контентом в Instagram».
+   Приложение должно принадлежать бизнес-портфолио разработчика, а не портфолио клиента.
+2. Добавьте приложению разрешения `instagram_basic` и `instagram_manage_messages`.
+3. На вкладке «API setup with Unified login» создайте конфигурацию входа: токен системного
+   пользователя, обязательный объект — аккаунт Instagram, только эти два разрешения. Её ID —
+   это `META_LOGIN_CONFIG_ID`.
+4. Там же укажите адрес переадресации `<APP_URL>/instagram/oauth/callback`.
+5. Настройте вебхук: адрес `<APP_URL>/instagram/webhook`, проверочная строка из
+   `META_WEBHOOK_VERIFY_TOKEN`, поле `messages`.
+6. На странице настроек коннектора в Битрикс24 нажмите «Подключить Instagram», в окне Meta выберите
+   бизнес-портфолио и отметьте один аккаунт.
+
+Требования к подключаемому аккаунту Instagram:
+
+- профессиональный аккаунт (бизнес или автор), добавленный в бизнес-портфолио Meta;
+- в мобильном приложении Instagram включено «Разрешить доступ к сообщениям»
+  (Профиль → меню → «Сообщения и ответы на истории» → «Настройки сообщений» → «Подключённые
+  инструменты»). Без этого вход проходит, но сообщения не приходят. Коннектор замечает это и
+  показывает инструкцию на странице настроек;
+- аккаунт не привязан к штатному коннектору Instagram Direct, иначе диалоги задвоятся.
+
+Пока приложение Meta не опубликовано, оно работает только с аккаунтами людей, у которых есть роль
+в приложении. Для чужих аккаунтов Meta требует проверку приложения и подтверждение компании.
+
+## Адреса приложения
+
+| Метод и путь | Назначение |
+| --- | --- |
+| `GET /` | Проверка, что приложение работает |
+| `POST /bitrix/install` | Установка приложения в портал |
+| `GET, POST /bitrix/app` | Страница приложения в портале |
+| `POST /bitrix/events` | События портала |
+| `GET, POST /bitrix/settings` | Страница настроек коннектора для открытой линии |
+| `POST /bitrix/settings/echo-user` | Выбор сотрудника, от имени которого показываются ответы из приложения Instagram |
+| `POST /bitrix/settings/disconnect` | Отключение аккаунта от линии |
+| `GET /instagram/oauth/start`, `GET /instagram/oauth/callback` | Вход Meta при подключении аккаунта |
+| `GET /instagram/webhook` | Подтверждение подписки на вебхук |
+| `POST /instagram/webhook` | Уведомления Meta |
+| `GET /instagram/attachments/{message}/{index}/{name}` | Файл сообщения по подписанной ссылке |
+
+## Повседневные команды
+
+```sh
+# тесты
+docker compose exec laravel.test php artisan test --compact
+
+# стиль кода (после правок PHP)
+docker compose exec laravel.test vendor/bin/pint --dirty
+
+# после изменения кода: веб-сервер и обработчик очереди держат код в памяти
+docker compose restart laravel.test
+docker compose exec laravel.test php artisan queue:restart
+
+# проверить доступ ко всем подключённым аккаунтам Instagram
+docker compose exec laravel.test php artisan instagram:check-access
+
+# задачи, которые не удалось выполнить
+docker compose exec laravel.test php artisan queue:failed
+```
+
+По расписанию (сервис `scheduler`) каждый день выполняются:
+
+- `instagram:check-access` в 03:30 — проверка доступа к аккаунтам;
+- `model:prune` в 04:00 — очистка журнала вебхуков старше `WEBHOOK_LOG_RETENTION_DAYS`.
+
+## Что учесть при размещении на сервере
+
+- **Публичный HTTPS-адрес со своим доменом.** Бесплатный туннель zrok показывает браузерам
+  страницу-предупреждение, из-за которой страница настроек внутри Битрикс24 не открывается.
+  Серверные запросы Meta и Битрикс24 через туннель проходят.
+- **Ссылка на вложение должна начинать отвечать быстрее 5 секунд**, включая обращение коннектора
+  к Meta. Битрикс24 ждёт файл около 5 секунд, делает одну повторную попытку и показывает в чате
+  «Файл не получен». Коннектор замечает это по ответу портала и передаёт файлы клиента повторно
+  через 30 и 180 секунд.
+- **Сервер должен видеть и `graph.facebook.com`, и адрес портала Битрикс24.**
+- **Должны работать обработчик очереди и планировщик** — без них сообщения не обрабатываются.
+- **Ключ `APP_KEY` нельзя менять и терять:** им зашифрованы токены порталов и аккаунтов, тексты
+  сообщений и журнал вебхуков.
+
+## Известные ограничения
+
+- Окно ответа — 24 часа. Семь дней доступны только с функцией Human Agent, одобренной Meta.
+- Битрикс24 не отличает повторно переданное сообщение от нового. Если связь оборвалась уже после
+  того, как портал принял сообщение, в чате может появиться его вторая копия. Клиенту при этом
+  ничего лишнего не уходит.
+- Если портал не скачал файл ответа, написанного в приложении Instagram, повторно файл не
+  передаётся: в чате останется сообщение портала «Файл не получен».
+- Токен доступа к аккаунту Instagram не продлевается. Когда доступ пропадает, аккаунт нужно
+  отключить и подключить заново — страница настроек об этом предупреждает.
+
+## Структура проекта
+
+| Папка | Что в ней |
+| --- | --- |
+| `app/Actions/Bitrix` | Установка портала, регистрация коннектора, проверка событий, обновление токена, уведомление оператора |
+| `app/Actions/Instagram` | Подключение аккаунта, приём сообщений и эха, отправка ответа оператора, вложения, проверки доступа |
+| `app/Clients` | Клиенты REST API Битрикс24 и Graph API Meta |
+| `app/Http/Controllers` | Точки входа: установка, события, настройки, вход Meta, вебхук, вложения |
+| `app/Jobs` | Фоновые задачи обработки вебхуков и событий |
+| `app/Models` | Портал, аккаунт Instagram, диалог, сообщение, запись журнала вебхуков |
+| `app/Support` | Сборка сообщений для Битрикс24, разбор вебхука Meta, идентификаторы сообщений, подписанные ссылки |
+| `config/connector.php` | Все настройки коннектора |
+| `tests` | Тесты Pest; обращения к Meta и Битрикс24 в них подменены |
+| `docs` | База заметок для Obsidian |
+
+## Документация
+
+Папка [docs](docs) — база заметок для [Obsidian](https://obsidian.md): архитектура, потоки сообщений,
+всё, что выяснено о поведении Meta и Битрикс24, порядок работы со стендом, список проверенного
+и открытые вопросы. Откройте папку `docs` в Obsidian как хранилище («Открыть папку как хранилище»)
+и начните с заметки [Главная](docs/Главная.md). Заметки — обычный Markdown, читаются и без Obsidian.
